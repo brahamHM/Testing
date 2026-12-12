@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prueba de huella</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:520px;margin:0 auto;padding:20px}
+  h1{color:#d4af37;font-size:1.4em}
+  button{display:block;width:100%;padding:16px;margin:12px 0;font-size:1.1em;border:0;border-radius:10px;background:#d4af37;color:#111;font-weight:bold}
+  #log{white-space:pre-wrap;background:#1c1c1c;padding:12px;border-radius:10px;font-size:.95em;line-height:1.5}
+  .ok{color:#7ddc7d}.mal{color:#ff7b7b}
+</style>
+</head>
+<body>
+<h1>Prueba de huella</h1>
+<p>1) Toca <b>Registrar</b> y pon tu huella. 2) Toca <b>Probar</b> y ponla otra vez. Al final dime qué sale en verde o rojo.</p>
+<button id="reg">1. Registrar</button>
+<button id="prob">2. Probar</button>
+<div id="log"></div>
+<script>
+const log=(t,c)=>{const d=document.createElement('div');if(c)d.className=c;d.textContent=t;document.getElementById('log').appendChild(d);};
+const SAL=new TextEncoder().encode('blindaje-prueba-sal-v1');
+const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a)));
+const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+
+log('Navegador: '+navigator.userAgent);
+log('Página segura (https): '+(window.isSecureContext?'sí':'NO'), window.isSecureContext?'ok':'mal');
+log('WebAuthn disponible: '+(window.PublicKeyCredential?'sí':'NO'), window.PublicKeyCredential?'ok':'mal');
+
+document.getElementById('reg').onclick=async()=>{
+  try{
+    const cred=await navigator.credentials.create({publicKey:{
+      challenge:crypto.getRandomValues(new Uint8Array(32)),
+      rp:{name:'Prueba blindaje'},
+      user:{id:crypto.getRandomValues(new Uint8Array(16)),name:'prueba',displayName:'Prueba'},
+      pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
+      authenticatorSelection:{userVerification:'required',residentKey:'required'},
+      extensions:{prf:{eval:{first:SAL}}}
+    }});
+    localStorage.setItem('cred',b64(cred.rawId));
+    const prf=cred.getClientExtensionResults().prf;
+    log('Registro hecho.','ok');
+    log('PRF soportado: '+(prf&&prf.enabled?'SÍ':'NO'), prf&&prf.enabled?'ok':'mal');
+  }catch(e){log('Error al registrar: '+e.name+' – '+e.message,'mal');}
+};
+
+document.getElementById('prob').onclick=async()=>{
+  try{
+    const id=localStorage.getItem('cred');
+    if(!id){log('Primero toca Registrar.','mal');return;}
+    const r=await navigator.credentials.get({publicKey:{
+      challenge:crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials:[{type:'public-key',id:unb64(id)}],
+      userVerification:'required',
+      extensions:{prf:{eval:{first:SAL}}}
+    }});
+    const res=r.getClientExtensionResults().prf;
+    if(!res||!res.results||!res.results.first){log('La huella funcionó, pero NO entregó llave (PRF). Usaríamos el plan B.','mal');return;}
+    const base=await crypto.subtle.importKey('raw',res.results.first,'HKDF',false,['deriveKey']);
+    const llave=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(0),info:new TextEncoder().encode('aes')},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const cif=await crypto.subtle.encrypt({name:'AES-GCM',iv},llave,new TextEncoder().encode('El Mago abre la puerta'));
+    const txt=new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},llave,cif));
+    log('Llave obtenida de la huella y texto cifrado y descifrado: "'+txt+'"','ok');
+    log('RESULTADO: este equipo SÍ sirve para el blindaje con huella.','ok');
+  }catch(e){log('Error al probar: '+e.name+' – '+e.message,'mal');}
+};
+</script>
+</body>
+</html>
